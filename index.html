@@ -1,1 +1,82 @@
 
+
+-- 1. Miembros autorizados
+create table public.stream_members (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  role text not null check (role in ('owner', 'moderator'))
+);
+
+-- 2. Imágenes que aparecerán en el stream
+create table public.overlay_items (
+  id uuid primary key default gen_random_uuid(),
+  image_path text not null,
+  x numeric not null default 50,
+  y numeric not null default 50,
+  width numeric not null default 250,
+  height numeric not null default 250,
+  rotation numeric not null default 0,
+  z_index integer not null default 1,
+  visible boolean not null default true,
+  expires_at timestamptz,
+  created_by uuid not null default auth.uid()
+    references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+-- 3. Comprobar si un usuario pertenece al stream
+create or replace function public.is_stream_member()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.stream_members
+    where user_id = (select auth.uid())
+  );
+$$;
+
+grant execute on function public.is_stream_member() to authenticated;
+
+-- 4. Activar seguridad
+alter table public.stream_members enable row level security;
+alter table public.overlay_items enable row level security;
+
+create policy "Read own membership"
+on public.stream_members
+for select to authenticated
+using (user_id = (select auth.uid()));
+
+create policy "Members can read images"
+on public.overlay_items
+for select to authenticated
+using (public.is_stream_member());
+
+create policy "Members can add images"
+on public.overlay_items
+for insert to authenticated
+with check (
+  public.is_stream_member()
+  and created_by = (select auth.uid())
+);
+
+create policy "Members can update images"
+on public.overlay_items
+for update to authenticated
+using (public.is_stream_member())
+with check (public.is_stream_member());
+
+create policy "Members can delete images"
+on public.overlay_items
+for delete to authenticated
+using (public.is_stream_member());
+
+grant select on public.stream_members to authenticated;
+grant select, insert, update, delete
+on public.overlay_items to authenticated;
+
+-- 5. Sincronización en tiempo real
+alter publication supabase_realtime
+add table public.overlay_items;
